@@ -1100,18 +1100,33 @@ const fundId = 'fund8';
 
         function challengeState(f) { return savedState[f.id] || {entries:{}, history:[]}; }
         function challengeTotal(f) { const st=challengeState(f); return Object.values(st.entries||{}).reduce((a,b)=>a+(Number(b.amount)||0),0)+(st.history||[]).reduce((a,b)=>a+(Number(b.total)||0),0); }
-        function changeChallenge(n) {
-            const f=fundsData[currentTab], st=challengeState(f); if(!f.challenge || n<1 || n>f.challenge) return;
+        async function changeChallenge(n, action='edit') {
+            const f=fundsData[currentTab], st=challengeState(f);
+            if(!f.challenge || !Number.isInteger(n) || n<1 || n>f.challenge) return;
             st.entries ||= {}; st.history ||= [];
             const old=st.entries[n];
-            if(f.challenge===365) { if(old) {if(!confirm(`取消 $${n} 的存款？`))return; delete st.entries[n];} else {if(!confirm(`確認存入 $${n}？`))return; st.entries[n]={amount:n,date:localDate()};} }
-            else { const v=prompt(`第 ${n} 天存入金額（輸入 0 取消紀錄）`,old?.amount||''); if(v===null)return; if(!/^\d+$/.test(v.trim())||!Number.isSafeInteger(Number(v))){showToast('請輸入有效的整數金額','error');return;} if(Number(v)===0)delete st.entries[n];else st.entries[n]={amount:Number(v),date:old?.date||localDate()}; }
-            savedState[f.id]=st; saveAppData(); renderApp(); showToast('🧸 挑戰紀錄已儲存');
+            if(action==='cancel') {
+                if(!old || !await showCustomModal('取消存款', `確定取消 $${old.amount} 的紀錄？`)) return;
+                delete st.entries[n];
+            } else {
+                let amount=n;
+                if(f.challenge===30 || old) {
+                    amount=await showCustomModal(old?'修改存款':'存入零錢', f.challenge===365?'請輸入尚未完成的 $1～$365 金額。':`第 ${n} 天：請輸入存款金額。`, 'single', old?.amount||'');
+                    if(amount===false)return;
+                } else if(!await showCustomModal('確認存款', `確認存入 $${n}？`)) return;
+                if(!Number.isSafeInteger(amount)||amount<=0||(f.challenge===365&&amount>365)){showToast('請輸入有效的正整數金額','error');return;}
+                const key=f.challenge===365?amount:n;
+                if(key!==n && st.entries[key]){showToast('此金額已完成，請選擇其他金額','error');return;}
+                if(key!==n)delete st.entries[n];
+                st.entries[key]={amount,date:old?.date||localDate()};
+                playDepositSound();
+            }
+            savedState[f.id]=st; saveAppData(); renderApp(); showToast(action==='cancel'?'🧸 已取消存款':'🧸 挑戰紀錄已儲存');
         }
         function nextChallenge() { const f=fundsData[currentTab],st=challengeState(f); if(Object.keys(st.entries||{}).length!==f.challenge)return; if(!confirm('完成挑戰！開始下一輪？舊存款將保留於歷史累計。'))return; st.history ||= []; st.history.push({total:Object.values(st.entries).reduce((a,b)=>a+b.amount,0),date:localDate(),entries:st.entries}); st.entries={}; savedState[f.id]=st;saveAppData();renderApp(); }
         function randomChallenge() { const f=fundsData[currentTab],st=challengeState(f); const left=Array.from({length:f.challenge},(_,i)=>i+1).filter(n=>!st.entries?.[n]); if(left.length)changeChallenge(left[Math.floor(Math.random()*left.length)]); }
         function renderChallenge(f,container) { const st=challengeState(f), entries=st.entries||{}, count=Object.keys(entries).length, total=Object.values(entries).reduce((a,b)=>a+Number(b.amount),0), pct=Math.round(count/f.challenge*100); const is365=f.challenge===365;
-            container.innerHTML=`<div class="bg-[#fffaf0] border border-[#e2d5c3] rounded-3xl p-5 sm:p-8 card-shadow text-[#614f39]"><h2 class="text-xl font-extrabold mb-2">🧸 ${f.name}</h2><p class="text-sm text-[#947c5d] mb-4">${is365?'自由選擇 $1～$365，每個金額每輪限存一次。':'每天自由輸入零錢金額，點擊已存格可修改或取消。'}</p><div class="bg-[#f7f4ee] rounded-2xl p-4 mb-4"><p>本輪累計存入</p><p class="text-3xl font-black">$${total.toLocaleString()}</p>${is365?'<p>本輪目標 $66,795</p>':''}<p class="mt-2">完成 ${count} / ${f.challenge} 格 · ${pct}%</p><div class="bg-[#e2d5c3] rounded-full h-2 mt-2"><div class="bg-[#8c6d53] rounded-full h-2" style="width:${pct}%"></div></div><p class="text-xs mt-3">歷輪合計（含本輪）：$${challengeTotal(f).toLocaleString()} · 第 ${(st.history||[]).length+1} 輪</p></div>${is365&&count<f.challenge?'<button class="bg-[#8c6d53] text-white rounded-xl p-3 mb-4 w-full" onclick="randomChallenge()">🎲 隨機抽取未完成金額</button>':''}<div class="grid ${is365?'grid-cols-5 sm:grid-cols-10':'grid-cols-3 sm:grid-cols-5'} gap-2">${Array.from({length:f.challenge},(_,i)=>{const n=i+1,e=entries[n];return `<button onclick="changeChallenge(${n})" class="border border-[#d4c5b9] rounded-xl py-3 px-1 text-xs ${e?'bg-[#8c6d53] text-white':'bg-white text-[#796348]'}">${is365?'$'+n:'第 '+n+' 天'}${e?'<span class="block">✓ '+(is365?'':'$'+Number(e.amount).toLocaleString())+'</span>':(!is365?'<span class="block">＋ 存入</span>':'')}</button>`}).join('')}</div>${count===f.challenge?'<button onclick="nextChallenge()" class="mt-4 w-full bg-[#8c6d53] text-white rounded-xl p-3">完成！開啟下一輪</button>':''}<p class="text-xs mt-4 text-[#947c5d]">請勿將同一筆錢同時記入銀行或零錢小金庫，以免總資產重複計算。</p></div>`;
+            container.innerHTML=`<div class="bg-[#fffaf0] border border-[#e2d5c3] rounded-3xl p-5 sm:p-8 card-shadow text-[#614f39]"><h2 class="text-xl font-extrabold mb-2">🧸 ${f.name}</h2><p class="text-sm text-[#947c5d] mb-4">${is365?'自由選擇 $1～$365，每個金額每輪限存一次，已存格可編輯或取消。':'每天自由輸入零錢金額，點擊已存格可修改或取消。'}</p><div class="bg-[#f7f4ee] rounded-2xl p-4 mb-4"><p>本輪累計存入</p><p class="text-3xl font-black">$${total.toLocaleString()}</p>${is365?'<p>本輪目標 $66,795</p>':''}<p class="mt-2">完成 ${count} / ${f.challenge} 格 · ${pct}%</p><div class="bg-[#e2d5c3] rounded-full h-2 mt-2"><div class="bg-[#8c6d53] rounded-full h-2" style="width:${pct}%"></div></div><p class="text-xs mt-3">歷輪合計（含本輪）：$${challengeTotal(f).toLocaleString()} · 第 ${(st.history||[]).length+1} 輪</p></div>${is365&&count<f.challenge?'<button class="bg-[#8c6d53] text-white rounded-xl p-3 mb-4 w-full" onclick="randomChallenge()">🎲 隨機抽取未完成金額</button>':''}<div class="grid ${is365?'grid-cols-5 sm:grid-cols-10':'grid-cols-3 sm:grid-cols-5'} gap-2">${Array.from({length:f.challenge},(_,i)=>{const n=i+1,e=entries[n];return `<div class="min-w-0"><button onclick="changeChallenge(${n})" class="border border-[#d4c5b9] rounded-xl py-3 px-1 text-xs w-full ${e?'bg-[#8c6d53] text-white':'bg-white text-[#796348]'}">${is365?'$'+n:'第 '+n+' 天'}${e?'<span class="block">✓ '+(is365?'':'$'+Number(e.amount).toLocaleString())+'</span>':(!is365?'<span class="block">＋ 存入</span>':'')}</button>${e?`<div class="flex flex-wrap justify-center gap-1 mt-1 text-[11px]"><button class="underline p-1" onclick="changeChallenge(${n})">編輯</button><button class="underline p-1 text-red-700" onclick="changeChallenge(${n},'cancel')">取消</button></div>`:''}</div>`}).join('')}</div>${count===f.challenge?'<button onclick="nextChallenge()" class="mt-4 w-full bg-[#8c6d53] text-white rounded-xl p-3">完成！開啟下一輪</button>':''}<p class="text-xs mt-4 text-[#947c5d]">請勿將同一筆錢同時記入銀行或零錢小金庫，以免總資產重複計算。</p></div>`;
         }
 
         function renderApp() {
