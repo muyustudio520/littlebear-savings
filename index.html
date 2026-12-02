@@ -260,7 +260,9 @@
             { id: 'fund6', name: '快樂基金', bank: '國泰', monthly: 1000, target: 12000, months: 12, icon: 'fa-face-smile-beam' },
             { id: 'fund7', name: '醫美基金', bank: '信封袋', monthly: 1000, target: 12000, months: 12, icon: 'fa-heart' },
             { id: 'fund8', name: '零錢小金庫', bank: '存錢筒', monthly: 0, target: 0, isVariableStash: true, icon: 'fa-piggy-bank' },
-            { id: 'fund9', name: '所有存錢目標總金額', bank: '總金額', monthly: 0, target: 204000, isSummary: true, icon: 'fa-chart-pie' },
+            { id: 'challenge30', name: '30天零錢挑戰', bank: '30天挑戰', months: 30, target: 0, challenge: 30, icon: 'fa-coins' },
+            { id: 'challenge365', name: '365天存錢法', bank: '365天挑戰', months: 365, target: 66795, challenge: 365, icon: 'fa-calendar-check' },
+            { id: 'fund9', name: '所有存錢目標總金額', bank: '總金額', monthly: 0, target: 270795, isSummary: true, icon: 'fa-chart-pie' },
             { id: 'fund10', name: '願望清單與AI鼓勵', bank: '願望清單', monthly: 0, target: 0, isWishlist: true, icon: 'fa-star' }
         ];
 
@@ -289,7 +291,7 @@ function getLifetimeTotal() {
         function initializeTransactions() {
             if (Array.isArray(transactions)) return;
             transactions = [];
-            fundsData.filter(f => !f.isSummary && !f.isWishlist).forEach(f => {
+            fundsData.filter(f => !f.isSummary && !f.isWishlist && !f.challenge).forEach(f => {
                 const st = savedState[f.id] || {};
                 if (f.isVariableStash) {
                     (st.records || []).forEach(r => transactions.push({id:makeId(),fundId:f.id,type:'deposit',source:'stash',sourceId:r.id,amount:Number(r.amount)||0,date:normalizeTxDate(r.date),note:r.note||'原有存錢筒紀錄'}));
@@ -312,6 +314,7 @@ function getLifetimeTotal() {
         function persistTransactions() { localStorage.setItem('little_bear_transactions_v1',JSON.stringify(transactions)); }
         function fundAdjustment(fundId) { return transactions.filter(t=>t.fundId===fundId && (t.type==='withdraw' || t.type==='transfer_out' || t.type==='transfer_in' || t.source==='extra')).reduce((a,t)=>a+((t.type==='withdraw'||t.type==='transfer_out')?-t.amount:t.amount),0); }
         function getFundBalance(fund) {
+            if(fund.challenge) return challengeTotal(fund);
             const st=savedState[fund.id]||{};
             let base=0;
             if(fund.isVariableStash) (st.records||[]).forEach(r=>base+=Number(r.amount)||0);
@@ -438,7 +441,7 @@ function getLifetimeTotal() {
         }
 
         let editingTransferId = null;
-        function transferFunds() { return fundsData.filter(f=>!f.isSummary&&!f.isWishlist&&!f.isVariableStash); }
+        function transferFunds() { return fundsData.filter(f=>!f.isSummary&&!f.isWishlist&&!f.isVariableStash&&!f.challenge); }
         function openTransferModal(fromId, transferId=null) {
             editingTransferId=transferId;
             const existing=transferId?transactions.find(t=>t.transferId===transferId&&t.type==='transfer_out'):null;
@@ -761,6 +764,7 @@ function getLifetimeTotal() {
                 if (importedData.savingsState === undefined || importedData.wishlist === undefined) {
                     throw new Error('Google Drive 備份格式不正確');
                 }
+                if (!confirm('載入雲端備份將覆蓋此裝置的紀錄（含存錢挑戰），確定繼續？')) {setCloudStatus('已取消載入');return;}
                 savedState = importedData.savingsState;
                 wishlistData = importedData.wishlist;
                         transactions = Array.isArray(importedData.transactions) ? importedData.transactions : null;
@@ -887,7 +891,7 @@ function getLifetimeTotal() {
 
         function updateHeaderTotals() {
             const totalSaved = getLifetimeTotal();
-            const totalTarget = 204000;
+            const totalTarget = 270795;
             document.getElementById('headerTotalAmount').innerText = '$' + totalSaved.toLocaleString();
             const percent = Math.max(0, Math.min(100, Math.round((totalSaved / totalTarget) * 100)));
             document.getElementById('headerTotalPercent').innerText = percent + '%';
@@ -1094,10 +1098,27 @@ const fundId = 'fund8';
             }
         }
 
+        function challengeState(f) { return savedState[f.id] || {entries:{}, history:[]}; }
+        function challengeTotal(f) { const st=challengeState(f); return Object.values(st.entries||{}).reduce((a,b)=>a+(Number(b.amount)||0),0)+(st.history||[]).reduce((a,b)=>a+(Number(b.total)||0),0); }
+        function changeChallenge(n) {
+            const f=fundsData[currentTab], st=challengeState(f); if(!f.challenge || n<1 || n>f.challenge) return;
+            st.entries ||= {}; st.history ||= [];
+            const old=st.entries[n];
+            if(f.challenge===365) { if(old) {if(!confirm(`取消 $${n} 的存款？`))return; delete st.entries[n];} else {if(!confirm(`確認存入 $${n}？`))return; st.entries[n]={amount:n,date:localDate()};} }
+            else { const v=prompt(`第 ${n} 天存入金額（輸入 0 取消紀錄）`,old?.amount||''); if(v===null)return; if(!/^\d+$/.test(v.trim())||!Number.isSafeInteger(Number(v))){showToast('請輸入有效的整數金額','error');return;} if(Number(v)===0)delete st.entries[n];else st.entries[n]={amount:Number(v),date:old?.date||localDate()}; }
+            savedState[f.id]=st; saveAppData(); renderApp(); showToast('🧸 挑戰紀錄已儲存');
+        }
+        function nextChallenge() { const f=fundsData[currentTab],st=challengeState(f); if(Object.keys(st.entries||{}).length!==f.challenge)return; if(!confirm('完成挑戰！開始下一輪？舊存款將保留於歷史累計。'))return; st.history ||= []; st.history.push({total:Object.values(st.entries).reduce((a,b)=>a+b.amount,0),date:localDate(),entries:st.entries}); st.entries={}; savedState[f.id]=st;saveAppData();renderApp(); }
+        function randomChallenge() { const f=fundsData[currentTab],st=challengeState(f); const left=Array.from({length:f.challenge},(_,i)=>i+1).filter(n=>!st.entries?.[n]); if(left.length)changeChallenge(left[Math.floor(Math.random()*left.length)]); }
+        function renderChallenge(f,container) { const st=challengeState(f), entries=st.entries||{}, count=Object.keys(entries).length, total=Object.values(entries).reduce((a,b)=>a+Number(b.amount),0), pct=Math.round(count/f.challenge*100); const is365=f.challenge===365;
+            container.innerHTML=`<div class="bg-[#fffaf0] border border-[#e2d5c3] rounded-3xl p-5 sm:p-8 card-shadow text-[#614f39]"><h2 class="text-xl font-extrabold mb-2">🧸 ${f.name}</h2><p class="text-sm text-[#947c5d] mb-4">${is365?'自由選擇 $1～$365，每個金額每輪限存一次。':'每天自由輸入零錢金額，點擊已存格可修改或取消。'}</p><div class="bg-[#f7f4ee] rounded-2xl p-4 mb-4"><p>本輪累計存入</p><p class="text-3xl font-black">$${total.toLocaleString()}</p>${is365?'<p>本輪目標 $66,795</p>':''}<p class="mt-2">完成 ${count} / ${f.challenge} 格 · ${pct}%</p><div class="bg-[#e2d5c3] rounded-full h-2 mt-2"><div class="bg-[#8c6d53] rounded-full h-2" style="width:${pct}%"></div></div><p class="text-xs mt-3">歷輪合計（含本輪）：$${challengeTotal(f).toLocaleString()} · 第 ${(st.history||[]).length+1} 輪</p></div>${is365&&count<f.challenge?'<button class="bg-[#8c6d53] text-white rounded-xl p-3 mb-4 w-full" onclick="randomChallenge()">🎲 隨機抽取未完成金額</button>':''}<div class="grid ${is365?'grid-cols-5 sm:grid-cols-10':'grid-cols-3 sm:grid-cols-5'} gap-2">${Array.from({length:f.challenge},(_,i)=>{const n=i+1,e=entries[n];return `<button onclick="changeChallenge(${n})" class="border border-[#d4c5b9] rounded-xl py-3 px-1 text-xs ${e?'bg-[#8c6d53] text-white':'bg-white text-[#796348]'}">${is365?'$'+n:'第 '+n+' 天'}${e?'<span class="block">✓ '+(is365?'':'$'+Number(e.amount).toLocaleString())+'</span>':(!is365?'<span class="block">＋ 存入</span>':'')}</button>`}).join('')}</div>${count===f.challenge?'<button onclick="nextChallenge()" class="mt-4 w-full bg-[#8c6d53] text-white rounded-xl p-3">完成！開啟下一輪</button>':''}<p class="text-xs mt-4 text-[#947c5d]">請勿將同一筆錢同時記入銀行或零錢小金庫，以免總資產重複計算。</p></div>`;
+        }
+
         function renderApp() {
             const container = document.getElementById('appContainer');
             const fund = fundsData[currentTab];
 
+            if (fund.challenge) { renderChallenge(fund, container); return; }
             if (!fund.isVariableStash && !fund.isSummary && !fund.isWishlist) {
                 const stats = getFundStats(currentTab);
                 const fundState = savedState[fund.id] || {};
@@ -1272,21 +1293,12 @@ const fundId = 'fund8';
             } 
             else if (fund.isSummary) {
                 let totalSaved = 0;
-                let totalTarget = 204000;
+                let totalTarget = 270795;
                 let detailsHtml = '';
 
                 fundsData.forEach((f) => {
                     if (f.isSummary || f.isWishlist) return;
-                    let currentAmt = 0;
-                    const st = savedState[f.id] || {};
-                    if (f.isVariableStash) {
-                        (st.records || []).forEach(r => currentAmt += r.amount);
-                    } else {
-                        for (let i = 1; i <= f.months; i++) {
-                            if (st[i] && typeof st[i] === 'number') currentAmt += st[i];
-                        }
-                    }
-                    currentAmt += fundAdjustment(f.id);
+                    let currentAmt = getFundBalance(f);
                     totalSaved += currentAmt;
                     const pct = f.target > 0 ? Math.min(100, Math.round((currentAmt / f.target) * 100)) : 100;
 
