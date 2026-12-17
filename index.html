@@ -121,13 +121,15 @@
             <p class="text-xs text-[#947c5d] mb-6">不只是財務工具，這裡是一個接住你財務焦慮的地方</p>
             
             <div class="inline-block bg-[#f0e6d6] rounded-full px-4 py-1 text-[10px] font-bold text-[#796348] border border-[#e2d5c3] mb-8 shadow-xs">
-                v2026.12.17 · 零錢挑戰精簡版
+                v2026.12.17 · 雲端同步修正版
             </div>
 
             <!-- 狀態顯示區 -->
             <div class="bg-[#f7f4ee] border border-[#e2d5c3] rounded-2xl p-4 mb-6 text-left shadow-inner">
                 <p class="text-[10px] text-[#947c5d] mb-1 font-bold">目前雲端狀態</p>
-                <p class="text-base font-black text-[#614f39]" id="cloudStatusText">尚未登入，可使用本地備份</p>
+                <p class="text-base font-black text-[#614f39]" id="cloudStatusText" role="status" aria-live="polite">尚未登入，可使用本地備份</p>
+                <p id="cloudErrorDetails" class="hidden mt-2 text-xs text-red-700 break-words" role="alert"></p>
+                <button id="cloudErrorCopy" onclick="copyCloudError()" class="hidden mt-2 text-xs underline text-[#796348]">複製錯誤訊息</button>
             </div>
 
             <!-- Google Drive 雲端同步 -->
@@ -143,7 +145,7 @@
                 <button onclick="safeLogout()" class="w-full py-3.5 bg-[#f0e6d6] border-2 border-[#8c6d53] text-[#614f39] rounded-2xl font-bold text-sm shadow-sm">
                     <i class="fa-solid fa-right-from-bracket"></i> 儲存並登出 Google
                 </button>
-                <p class="text-[11px] text-[#947c5d] text-left">登出會先將資料儲存到本機，再嘗試同步 Google Drive。只有雲端同步成功才會登出；失敗時不會假裝已備份。</p>
+                <p class="text-[11px] text-[#947c5d] text-left">登出會先將資料儲存到本機，再嘗試同步 Google Drive。授權過期時請依提示重新連線，同步成功才會登出。</p>
 
                 <button onclick="loadFromGoogleDrive()" class="w-full py-3.5 bg-white border border-[#d4c5b9] text-[#796348] hover:bg-[#f7f4ee] rounded-2xl font-bold text-sm shadow-sm transition-all flex items-center justify-center gap-2">
                     <i class="fa-solid fa-cloud-arrow-down"></i> 從 Google Drive 載回資料
@@ -653,65 +655,117 @@ function getLifetimeTotal() {
         const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
         const GOOGLE_DRIVE_FILE_NAME = 'BearSaving_Data.json';
         let googleAccessToken = '';
-        let googleTokenClient = null;
+        let googleTokenExpiresAt = 0;
+        let cloudBusy = false;
+        let cloudErrorText = '';
 
         function setCloudStatus(text) {
             const el = document.getElementById('cloudStatusText');
             if (el) el.textContent = text;
         }
-
-        function getGoogleToken() {
-            return new Promise((resolve, reject) => {
-                if (!window.google?.accounts?.oauth2) {
-                    reject(new Error('Google 登入服務尚未載入，請重新整理後再試。'));
-                    return;
-                }
-                if (!googleTokenClient) {
-                    googleTokenClient = google.accounts.oauth2.initTokenClient({
-                        client_id: GOOGLE_CLIENT_ID,
-                        scope: GOOGLE_DRIVE_SCOPE,
-                        callback: () => {}
-                    });
-                }
-                googleTokenClient.callback = (response) => {
-                    if (response.error || !response.access_token) {
-                        reject(new Error(response.error || 'Google 登入失敗'));
-                        return;
-                    }
-                    googleAccessToken = response.access_token;
-                    resolve(googleAccessToken);
-                };
-                googleTokenClient.requestAccessToken({ prompt: googleAccessToken ? '' : 'consent' });
-            });
+        function setCloudError(text='') {
+            cloudErrorText=String(text||'');
+            const el=document.getElementById('cloudErrorDetails'),button=document.getElementById('cloudErrorCopy');
+            if(el){el.textContent=cloudErrorText;el.classList.toggle('hidden',!cloudErrorText);}
+            if(button)button.classList.toggle('hidden',!cloudErrorText);
         }
-
-        async function googleDriveLogin() {
+        async function copyCloudError() {
+            if(!cloudErrorText)return;
             try {
-                setCloudStatus('正在連接 Google 帳號…');
-                await getGoogleToken();
-                setCloudStatus('Google 帳號已連線，可使用雲端同步');
-                showToast('✅ Google 帳號登入成功！', 'success');
-            } catch (err) {
-                setCloudStatus('尚未登入，可使用本地備份');
-                showToast('❌ ' + err.message, 'error');
+                await navigator.clipboard.writeText(cloudErrorText);
+                showToast('已複製錯誤訊息');
+            } catch(e) {
+                // The same message is visible and selectable even if clipboard permissions are unavailable.
+                showToast('無法自動複製，請直接選取上方錯誤文字','error');
             }
         }
-
-        async function safeLogout() {
-            // 不清除本機資料；登入 Google 與雲端同步是兩件事。
+        function clearGoogleToken() {googleAccessToken='';googleTokenExpiresAt=0;}
+        function tokenIsValid() {return !!googleAccessToken&&Date.now()+60000<googleTokenExpiresAt;}
+        function getGoogleToken(force=false) {
+            if(!force&&tokenIsValid())return Promise.resolve(googleAccessToken);
+            // Access tokens expire. Keep tokens in memory only and ask Google for a new one
+            // from the user's button click rather than reusing a stale token.
+            const hadToken=!!googleAccessToken;
+            clearGoogleToken();
+            return new Promise((resolve,reject)=>{
+                if(typeof location!=='undefined'&&location.protocol==='file:'){
+                    reject(new Error('請從原本 GitHub Pages 網站開啟，不要直接開啟電腦下載的 HTML，Google 授權只支援已設定的網站網址。'));return;
+                }
+                if(!window.google?.accounts?.oauth2){
+                    reject(new Error('Google 登入服務尚未載入，請確認網路連線後重新整理網站。'));return;
+                }
+                let settled=false,deadline;
+                const fail=message=>{
+                    if(settled)return;
+                    settled=true;clearTimeout(deadline);clearGoogleToken();reject(new Error(message));
+                };
+                const popupError=e=>{
+                    const kind=e?.type||'unknown';
+                    fail(kind==='popup_failed_to_open'?'Google 登入視窗被阻擋，請允許本站彈出式視窗後重試。':kind==='popup_closed'?'Google 登入視窗已關閉，請重新登入。':'Google 登入失敗（'+kind+'），請重新登入。');
+                };
+                try {
+                    const oauth=window.google.accounts.oauth2;
+                    const client=oauth.initTokenClient({
+                        client_id:GOOGLE_CLIENT_ID,
+                        scope:GOOGLE_DRIVE_SCOPE,
+                        callback:response=>{
+                            if(settled)return;
+                            if(response.error||!response.access_token){fail('Google 授權失敗（'+(response.error||'未取得授權')+'），請重新登入並允許 Drive 存取。');return;}
+                            if(typeof oauth.hasGrantedAllScopes==='function'&&!oauth.hasGrantedAllScopes(response,GOOGLE_DRIVE_SCOPE)){
+                                fail('未授予 Google Drive 檔案存取權限，請重新登入並允許該權限。');return;
+                            }
+                            settled=true;clearTimeout(deadline);
+                            googleAccessToken=response.access_token;
+                            googleTokenExpiresAt=Date.now()+(Number(response.expires_in)||3600)*1000;
+                            resolve(googleAccessToken);
+                        },
+                        error_callback:popupError
+                    });
+                    deadline=setTimeout(()=>fail('等待 Google 授權逾時，請關閉登入視窗後再試。'),180000);
+                    client.requestAccessToken({prompt:force?'consent':hadToken?'':'consent'});
+                }catch(err){fail('無法開啟 Google 授權，請確認本站允許彈出視窗並重新登入。');}
+            });
+        }
+        function beginCloudOperation(message) {
+            if(cloudBusy){showToast('正在處理雲端資料，請稍候');return false;}
+            cloudBusy=true;
+            setCloudError('');
+            setCloudStatus(message);
+            return true;
+        }
+        function cloudFailure(err,action) {
+            const message=err?.message||'發生未知錯誤';
+            setCloudStatus('⚠️ '+action+'失敗 · 本機資料仍保留');
+            setCloudError(message);
+            showToast('❌ '+action+'失敗，請查看雲端狀態','error');
+        }
+        async function googleDriveLogin() {
+            if(!beginCloudOperation('正在連接 Google 帳號…'))return;
+            try {
+                await getGoogleToken(true);
+                setCloudStatus('Google 帳號已連線，可使用雲端同步');
+                showToast('✅ Google 帳號登入成功！','success');
+            }catch(err){cloudFailure(err,'登入');}
+            finally{cloudBusy=false;}
+        }
+        function persistLocalBackupState(){
             persistTransactions();
             localStorage.setItem('bear_savings_state_v8',JSON.stringify(savedState));
             localStorage.setItem('bear_wishlist_v8',JSON.stringify(wishlistData));
             localStorage.setItem('little_bear_lifetime_base',String(lifetimeBase));
-            if(!googleAccessToken) {
-                setCloudStatus('未登入 Google · 資料已保留在此裝置（未確認雲端同步）');
-                showToast('本機已儲存；尚未登入 Google，無法確認雲端備份');
+        }
+        async function safeLogout() {
+            if(cloudBusy){showToast('正在同步，請稍候');return;}
+            // Save local data first; do not sign out or claim success on a failed cloud write.
+            try{persistLocalBackupState();}catch(err){cloudFailure(new Error('本機空間不足或儲存受到限制，請先使用下載備份。'),'儲存');return;}
+            const ok=await saveToGoogleDrive();
+            if(!ok)return; // keep the underlying detailed failure message visible
+            if(localStorage.getItem('little_bear_unsynced')==='1'){
+                setCloudStatus('資料在同步期間有更新，請再按一次儲存並登出');
                 return;
             }
-            const ok=await saveToGoogleDrive();
-            if(!ok){showToast('⚠️ 雲端備份失敗，已取消登出；請稍後重試','error');return;}
-            try { if(window.google?.accounts?.oauth2?.revoke) google.accounts.oauth2.revoke(googleAccessToken,()=>{}); }catch(e){}
-            googleAccessToken='';
+            try{if(window.google?.accounts?.oauth2?.revoke&&googleAccessToken)window.google.accounts.oauth2.revoke(googleAccessToken,()=>{});}catch(e){}
+            clearGoogleToken();
             setCloudStatus('✅ 雲端備份成功 · 已登出 Google · 本機資料保留');
             showToast('☁️ 已同步並登出 Google，資料仍保留在此裝置！');
         }
@@ -727,57 +781,102 @@ function getLifetimeTotal() {
             };
         }
 
+        async function driveRequest(url,token,options={},stage='存取 Google Drive') {
+            // Do not retry a timed-out create blindly, since Google may already have received it.
+            let res,controller,timeout;
+            try {
+                controller=new AbortController();
+                timeout=setTimeout(()=>controller.abort(),30000);
+                res=await fetch(url,{...options,headers:{...options.headers,Authorization:'Bearer '+token},signal:controller.signal});
+            } catch(err) {
+                throw new Error(err?.name==='AbortError'?stage+'逾時，請確認網路後重試。若剛才是上傳，請先查看 Drive 是否已收到檔案。':stage+'無法連線，請確認網路、防火牆或瀏覽器是否封鎖 Google Drive。');
+            } finally {clearTimeout(timeout);}
+            if(res.ok)return res;
+            let data={};
+            try{data=await res.json();}catch(e){}
+            const reason=data?.error?.errors?.[0]?.reason||data?.error?.status||'';
+            const stamp='（HTTP '+res.status+(reason?' · '+reason:'')+'）';
+            let hint;
+            if(res.status===401){
+                clearGoogleToken();
+                hint='Google 授權已過期或失效，請再次按「同步目前資料」或「儲存並登出」，系統會重新連線。';
+            }else if(res.status===403&&reason==='storageQuotaExceeded'){
+                hint='Google Drive 空間不足，請確認雲端空間後再試。';
+            }else if((res.status===403&&/rateLimit|quota/i.test(reason))||res.status===429){
+                hint='Google Drive 暫時限制請求次數，稍後再試。';
+            }else if(res.status===403&&/accessNotConfigured|SERVICE_DISABLED|apiDisabled/i.test(reason)){
+                hint='此網站的 Google Drive API 尚未啟用或受到限制，請確認 Google Cloud 專案設定。';
+            }else if(res.status===403){
+                hint='Google Drive 拒絕存取。請重新登入同一個 Google 帳號，並允許 Drive 檔案權限。';
+            }else if(res.status===404){
+                hint='找不到原本的雲端備份檔案，請確認登入帳號是否正確及檔案是否仍存在。';
+            }else if(res.status>=500){
+                hint='Google Drive 伺服器暫時異常，請稍後重試。';
+            }else{
+                hint='Google Drive 回傳錯誤，請稍後重試。';
+            }
+            const msg=data?.error?.message;
+            throw new Error(stage+'失敗'+stamp+'。'+hint+(msg?' Google 回覆：'+String(msg).slice(0,350):''));
+        }
         async function findDriveBackup(token) {
-            const q = `name='${GOOGLE_DRIVE_FILE_NAME}' and trashed=false`;
-            const url = 'https://www.googleapis.com/drive/v3/files?q=' + encodeURIComponent(q) + '&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&pageSize=10';
-            const res = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
-            if (!res.ok) throw new Error('無法讀取 Google Drive 檔案清單');
-            const data = await res.json();
-            return data.files?.[0] || null;
+            const q=`name='${GOOGLE_DRIVE_FILE_NAME}' and trashed=false`;
+            const url='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&fields='+encodeURIComponent('files(id,name,modifiedTime,capabilities(canEdit))')+'&orderBy=modifiedTime desc&pageSize=10';
+            const res=await driveRequest(url,token,{},'讀取雲端備份清單');
+            const data=await res.json();
+            return data.files?.[0]||null;
         }
 
         async function saveToGoogleDrive() {
+            if(!beginCloudOperation('正在同步到 Google Drive…'))return false;
             try {
-                setCloudStatus('正在同步到 Google Drive…');
-                const token = googleAccessToken || await getGoogleToken();
-                const existing = await findDriveBackup(token);
-                const metadata = { name: GOOGLE_DRIVE_FILE_NAME, mimeType: 'application/json' };
-                const boundary = 'bear_saving_' + Date.now();
-                const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(buildCloudData(), null, 2)}\r\n--${boundary}--`;
-                const url = existing
-                    ? `https://www.googleapis.com/upload/drive/v3/files/${existing.id}?uploadType=multipart`
-                    : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
-                const res = await fetch(url, {
-                    method: existing ? 'PATCH' : 'POST',
-                    headers: {
-                        Authorization: 'Bearer ' + token,
-                        'Content-Type': `multipart/related; boundary=${boundary}`
-                    },
-                    body
-                });
-                if (!res.ok) throw new Error('Google Drive 同步失敗');
-                localStorage.setItem('little_bear_unsynced','0');
+                persistLocalBackupState();
+                const token=await getGoogleToken();
+                const existing=await findDriveBackup(token);
+                // A snapshot taken right before the upload keeps changes made while it was running distinguishable.
+                const revision=localStorage.getItem('little_bear_last_local_save');
+                const payload=JSON.stringify(buildCloudData(),null,2);
+                if(existing){
+                    if(existing.capabilities?.canEdit===false)throw new Error('雲端原備份目前是唯讀檔案，請使用有編輯權限的 Google 帳號。');
+                    // Update only the JSON content; the existing Drive file name and permissions stay untouched.
+                    await driveRequest('https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(existing.id)+'?uploadType=media',token,{
+                        method:'PATCH',
+                        headers:{'Content-Type':'application/json; charset=UTF-8'},
+                        body:payload
+                    },'更新雲端備份');
+                }else{
+                    const metadata={name:GOOGLE_DRIVE_FILE_NAME,mimeType:'application/json'};
+                    const boundary='bear_saving_'+Date.now()+'_'+Math.random().toString(36).slice(2);
+                    const body=`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${payload}\r\n--${boundary}--\r\n`;
+                    await driveRequest('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',token,{
+                        method:'POST',
+                        headers:{'Content-Type':'multipart/related; boundary='+boundary},
+                        body
+                    },'建立雲端備份');
+                }
                 localStorage.setItem('little_bear_last_cloud_save',new Date().toISOString());
+                if(revision!==localStorage.getItem('little_bear_last_local_save')){
+                    localStorage.setItem('little_bear_unsynced','1');
+                    setCloudStatus('☁️ 已儲存備份 · 同步期間有新紀錄，請再同步一次');
+                    showToast('有新的本機紀錄，請再同步一次');
+                    return false;
+                }
+                localStorage.setItem('little_bear_unsynced','0');
                 setCloudStatus('☁️ 已同步至 Google Drive · '+new Date().toLocaleString('zh-TW'));
-                showToast('☁️ 資料已同步到 Google Drive！', 'success');
+                showToast('☁️ 資料已同步到 Google Drive！','success');
                 return true;
-            } catch (err) {
-                setCloudStatus('⚠️ 雲端同步失敗 · 本機資料仍保留');
-                showToast('❌ ' + err.message, 'error');
+            }catch(err){
+                cloudFailure(err,'雲端同步');
                 return false;
-            }
+            }finally{cloudBusy=false;}
         }
 
         async function loadFromGoogleDrive() {
+            if(!beginCloudOperation('正在從 Google Drive 載入…'))return;
             try {
-                setCloudStatus('正在從 Google Drive 載入…');
-                const token = googleAccessToken || await getGoogleToken();
+                const token=await getGoogleToken();
                 const file = await findDriveBackup(token);
                 if (!file) throw new Error('Google Drive 中還沒有 Little Bear Savings 備份');
-                const res = await fetch(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {
-                    headers: { Authorization: 'Bearer ' + token }
-                });
-                if (!res.ok) throw new Error('無法下載 Google Drive 備份');
+                const res=await driveRequest('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(file.id)+'?alt=media',token,{},'下載雲端備份');
                 const importedData = await res.json();
                 if (importedData.savingsState === undefined || importedData.wishlist === undefined) {
                     throw new Error('Google Drive 備份格式不正確');
@@ -800,9 +899,9 @@ function getLifetimeTotal() {
                 if(localStorage.getItem('little_bear_unsynced')!=='1')localStorage.setItem('little_bear_last_cloud_save',new Date().toISOString());
                 setCloudStatus(localStorage.getItem('little_bear_unsynced')==='1'?'已載入資料 · 如為舊版資料，請重新同步':'已從 Google Drive 載入最新資料');
                 showToast('☁️ Google Drive 資料載入成功！', 'success');
-            } catch (err) {
-                showToast('❌ ' + err.message, 'error');
-            }
+            }catch(err){
+                cloudFailure(err,'雲端載入');
+            }finally{cloudBusy=false;}
         }
         // ------------------------
 
