@@ -121,7 +121,7 @@
             <p class="text-xs text-[#947c5d] mb-6">不只是財務工具，這裡是一個接住你財務焦慮的地方</p>
             
             <div class="inline-block bg-[#f0e6d6] rounded-full px-4 py-1 text-[10px] font-bold text-[#796348] border border-[#e2d5c3] mb-8 shadow-xs">
-                v2026.12.17 · 雲端同步修正版
+                v2026.12.17 · 每月零錢打卡版
             </div>
 
             <!-- 狀態顯示區 -->
@@ -399,7 +399,7 @@ function getLifetimeTotal() {
             const balance=getFundBalance(fundsData.find(f=>f.id===fundId));
             const oldEffect=old ? (old.source==='month' || old.source==='stash' ? (old.type==='withdraw'?-old.amount:old.amount) : (old.type==='withdraw'?-old.amount:old.amount)) : 0;
             const newEffect=type==='withdraw'?-amount:amount;
-            if(fund.isVariableStash && date>localDate()){error.textContent='零錢請以實際存入日期記錄，尚未到的日期不需預存';error.classList.remove('hidden');return;}
+            if(fund.isVariableStash && (dayNumber(date)===null||numberedDate(dayNumber(date))!==date||date>localDate())){error.textContent='請選擇正確的實際存入日期（今天或以前皆可補登）';error.classList.remove('hidden');return;}
             if(type==='withdraw' && balance-oldEffect+newEffect<0) {error.textContent='提領金額超過目前紀錄餘額';error.classList.remove('hidden');return;}
             if(old) {
                 if(old.source==='month') {
@@ -423,8 +423,8 @@ function getLifetimeTotal() {
             }
             if(fund.isVariableStash && type==='deposit' && fundsData[currentTab]?.id==='challenge30') {
                 selectedJarDate=date;
-                const anchor=dayNumber(savedState.challenge30?.startDate||date);
-                viewedJarPeriod=Math.floor((dayNumber(date)-anchor)/30);
+                const month=calendarMonthNumber(date);
+                viewedJarPeriod=month===calendarMonthNumber(localDate())?null:month;
             }
             closeTransactionModal();saveTransactionChanges();
             if(type==='deposit' && !old) playDepositSound();
@@ -544,7 +544,7 @@ function getLifetimeTotal() {
             const f=fundsData.find(x=>x.id===fundId);
             const rows=transactions.filter(t=>t.fundId===fundId && (!dateFilter||t.date===dateFilter)).sort((a,b)=>b.date.localeCompare(a.date)||String(b.id).localeCompare(String(a.id)));
             return `<section class="mt-5 bg-[#fffaf0] border border-[#e2d5c3] rounded-3xl p-5 card-shadow">
-              <div class="flex flex-wrap items-center justify-between gap-3 mb-4"><div><h3 class="font-black text-lg">📋 存入／提領紀錄</h3><p class="text-xs text-[#947c5d]">目前餘額：$${getFundBalance(f).toLocaleString()}（含轉入、轉出）</p>${getFundBalance(f)<0?'<p class="text-xs text-red-600 font-bold">⚠️ 紀錄出現負數，請先核對原始交易與備份，勿重複存款。</p>':''}</div>
+              <div class="flex flex-wrap items-center justify-between gap-3 mb-4"><div><h3 class="font-black text-lg">📋 ${f.isVariableStash?'全部':''}存入／提領紀錄</h3><p class="text-xs text-[#947c5d]">目前餘額：$${getFundBalance(f).toLocaleString()}（含轉入、轉出）</p>${getFundBalance(f)<0?'<p class="text-xs text-red-600 font-bold">⚠️ 紀錄出現負數，請先核對原始交易與備份，勿重複存款。</p>':''}</div>
               <div class="flex flex-wrap gap-2">${f.isVariableStash?'':`<button onclick="openTransferModal('${fundId}')" class="border border-[#8c6d53] bg-[#f0e6d6] text-[#614f39] rounded-xl px-3 py-2 text-xs font-bold">🔁 轉帳</button>`}<button onclick="openTransactionModal('${fundId}','deposit')" class="bg-[#8c6d53] text-white rounded-xl px-3 py-2 text-xs font-bold">💰 存入</button><button onclick="openTransactionModal('${fundId}','withdraw')" class="border border-[#8c6d53] text-[#614f39] rounded-xl px-3 py-2 text-xs font-bold">💸 提領</button></div></div>
               <div class="space-y-2 max-h-96 overflow-y-auto">${rows.length?rows.map(t=>{
                 const transfer=t.type==='transfer_out'||t.type==='transfer_in';
@@ -1244,37 +1244,47 @@ function getLifetimeTotal() {
                 savedState.challenge30={linkedJarV1:true,standalone30V2:true,migratedAmount:migrated,legacySnapshot:snapshot};
                 changed=true;
             }
-            const state=savedState.challenge30;
-            if(!state.startDate && jarDeposits().length) {
-                state.startDate=jarDeposits().map(t=>normalizeTxDate(t.date)).sort()[0];
-                changed=true;
-            }
             if(changed) {
                 persistTransactions();
                 localStorage.setItem('bear_savings_state_v8',JSON.stringify(savedState));
                 markUnsynced();
             }
         }
+        // A round is now a real calendar month. Use UTC arithmetic for boundaries
+        // and localDate() for the user's current day, so DST/leap years cannot shift cards.
+        function calendarMonthNumber(date) {
+            const m=String(date||'').match(/^(\d{4})-(\d{2})-\d{2}$/);
+            return m&&Number(m[2])>=1&&Number(m[2])<=12?Number(m[1])*12+Number(m[2])-1:null;
+        }
+        function calendarMonthStart(month) {
+            const year=Math.floor(month/12),index=month%12;
+            return dayNumber(String(year).padStart(4,'0')+'-'+String(index+1).padStart(2,'0')+'-01');
+        }
         function jarPeriodData() {
-            const today=dayNumber(localDate());
-            const anchor=dayNumber(savedState.challenge30?.startDate||localDate())??today;
+            const dateNow=localDate(),today=dayNumber(dateNow);
+            const current=calendarMonthNumber(dateNow);
             const deposits=jarDeposits();
-            const current=Math.max(0,Math.floor((today-anchor)/30));
-            const first=Math.min(0,...deposits.map(t=>Math.floor(((dayNumber(t.date)??anchor)-anchor)/30)));
-            const latest=Math.max(current,...deposits.map(t=>Math.floor(((dayNumber(t.date)??anchor)-anchor)/30)));
+            const recordedMonths=deposits.map(t=>calendarMonthNumber(t.date)).filter(n=>n!==null);
+            // A past month with no earlier records must still be accessible for backfills.
+            const first=Math.min(1900*12,current,...recordedMonths);
+            const latest=Math.max(current,...recordedMonths);
             const period=Math.min(latest,Math.max(first,viewedJarPeriod??current));
-            const start=anchor+period*30;
-            const days=Array.from({length:30},(_,i)=>{
+            const start=calendarMonthStart(period),next=calendarMonthStart(period+1);
+            const days=Array.from({length:next-start},(_,i)=>{
                 const date=numberedDate(start+i);
                 const rows=deposits.filter(t=>t.date===date);
                 return {date,rows,total:rows.reduce((sum,t)=>sum+Number(t.amount),0)};
             });
-            return {today,anchor,current,first,latest,period,start,days,total:days.reduce((a,d)=>a+d.total,0),count:days.filter(d=>d.total>0).length};
+            return {today,current,first,latest,period,start,end:next-1,days,total:days.reduce((sum,d)=>sum+d.total,0),count:days.filter(d=>d.total>0).length};
         }
         function browseJarPeriod(delta) {
             const p=jarPeriodData();
-            viewedJarPeriod=Math.max(p.first,Math.min(p.latest,p.period+delta));
+            const next=Math.max(p.first,Math.min(p.latest,p.period+delta));
+            viewedJarPeriod=next===p.current?null:next;
             selectedJarDate=null;renderApp();
+        }
+        function returnToCurrentJarMonth() {
+            viewedJarPeriod=null;selectedJarDate=null;renderApp();
         }
         function selectJarDay(date) { selectedJarDate=date;renderApp(); }
         function renderChallenge30(container) {
@@ -1283,18 +1293,18 @@ function getLifetimeTotal() {
             const balance=getFundBalance(fundsData.find(f=>f.id==='fund8'));
             container.innerHTML=`
               <div class="bg-[#fffaf0] border border-[#e2d5c3] rounded-3xl p-5 sm:p-8 card-shadow">
-                <div class="flex flex-wrap justify-between items-start gap-3 mb-3"><div><h2 class="text-xl font-extrabold">🧸 30天零錢挑戰</h2><p class="text-xs text-[#947c5d] mt-1">每天自由填入剩下的零錢，不限金額。</p></div><button onclick="addStashRecord()" class="px-4 py-2.5 bg-[#8c6d53] text-white rounded-2xl font-bold text-sm">＋ 記錄今日零錢</button></div>
+                <div class="flex flex-wrap justify-between items-start gap-3 mb-3"><div><h2 class="text-xl font-extrabold">🧸 30天零錢挑戰</h2><p class="text-xs text-[#947c5d] mt-1">每月1日開始，選擇實際存入日期即可隨時補登。</p></div><button onclick="addStashRecord('${dayNumber(chosen.date)<=p.today?chosen.date:localDate()}')" class="px-4 py-2.5 bg-[#8c6d53] text-white rounded-2xl font-bold text-sm">＋ 新增／補登</button></div>
                 <div class="bg-[#f7f4ee] border border-[#e2d5c3] rounded-2xl p-4 mb-4">
-                  <div class="flex flex-wrap justify-between items-center gap-3"><div><p class="text-xs text-[#947c5d]">本期零錢存入</p><p class="text-3xl font-black">$${p.total.toLocaleString()}</p></div><div><p class="text-xs text-[#947c5d]">零錢挑戰累積餘額</p><p class="text-xl font-black">$${balance.toLocaleString()}</p></div></div>
-                  <p class="text-xs mt-3">已存零錢 ${p.count} / 30 天 · 不限金額，沒有零錢就跳過。</p><div class="bg-[#e2d5c3] rounded-full h-2 mt-2"><div class="bg-[#8c6d53] rounded-full h-2" style="width:${p.count/30*100}%"></div></div>
+                  <div class="flex flex-wrap justify-between items-center gap-3"><div><p class="text-xs text-[#947c5d]">本月零錢存入</p><p class="text-3xl font-black">$${p.total.toLocaleString()}</p></div><div><p class="text-xs text-[#947c5d]">零錢挑戰累積餘額</p><p class="text-xl font-black">$${balance.toLocaleString()}</p></div></div>
+                  <p class="text-xs mt-3">已存零錢 ${p.count} / ${p.days.length} 天 · 不限金額，沒有零錢就跳過。</p><div class="bg-[#e2d5c3] rounded-full h-2 mt-2"><div class="bg-[#8c6d53] rounded-full h-2" style="width:${p.count/p.days.length*100}%"></div></div>
                 </div>
-                <div class="flex items-center justify-between gap-2 mb-3"><button onclick="browseJarPeriod(-1)" ${p.period<=p.first?'disabled':''} class="px-3 py-2 bg-white border border-[#e2d5c3] rounded-xl text-xs disabled:opacity-40">‹ 上一期</button><div class="text-center"><p class="text-xs font-bold">${numberedDate(p.start)} ～ ${numberedDate(p.start+29)}</p><p class="text-[10px] text-[#947c5d]">${p.period===p.current?'本期挑戰':'歷史挑戰'} · 每30天自動換期</p></div><button onclick="browseJarPeriod(1)" ${p.period>=p.latest?'disabled':''} class="px-3 py-2 bg-white border border-[#e2d5c3] rounded-xl text-xs disabled:opacity-40">下一期 ›</button></div>
+                <div class="flex items-center justify-between gap-2 mb-3"><button onclick="browseJarPeriod(-1)" ${p.period<=p.first?'disabled':''} class="px-3 py-2 bg-white border border-[#e2d5c3] rounded-xl text-xs disabled:opacity-40">‹ 上個月</button><div class="text-center"><p class="text-xs font-bold">${Math.floor(p.period/12)} 年 ${p.period%12+1} 月</p><p class="text-[10px] text-[#947c5d]">${p.period===p.current?'本月挑戰':'<button onclick="returnToCurrentJarMonth()" class="underline font-bold">返回本月</button>'} · ${p.days.length} 天</p></div><button onclick="browseJarPeriod(1)" ${p.period>=p.latest?'disabled':''} class="px-3 py-2 bg-white border border-[#e2d5c3] rounded-xl text-xs disabled:opacity-40">下個月 ›</button></div>
                 <div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-6 gap-2">${p.days.map((d,i)=>`<button onclick="selectJarDay('${d.date}')" class="rounded-xl border p-2 text-xs ${chosen.date===d.date?'ring-2 ring-[#b09978]':''} ${d.total?'bg-[#8c6d53] text-white border-[#8c6d53]':'bg-white border-[#e2d5c3] text-[#796348]'}"><span class="block font-bold">第 ${i+1} 天</span><span class="block text-[10px] opacity-80">${d.date.slice(5).replace('-','/')}</span><span class="block font-black mt-1">${d.total?'$'+d.total.toLocaleString():dayNumber(d.date)>p.today?'未到':'—'}</span></button>`).join('')}</div>
                 <div class="mt-4 p-4 rounded-2xl border border-[#e2d5c3] bg-white">
-                  <div class="flex items-center justify-between gap-2 mb-3"><div><p class="font-bold text-sm">${chosen.date} 零錢紀錄</p><p class="text-xs text-[#947c5d]">同一天多筆存入會合併打卡</p></div>${dayNumber(chosen.date)<=p.today?`<button onclick="addStashRecord('${chosen.date}')" class="bg-[#8c6d53] text-white rounded-xl px-3 py-2 text-xs font-bold">＋ 存入</button>`:''}</div>
+                  <div class="flex items-center justify-between gap-2 mb-3"><div><p class="font-bold text-sm">${chosen.date} 零錢紀錄</p><p class="text-xs text-[#947c5d]">同一天多筆存入會合併打卡，可隨時編輯或刪除</p></div>${dayNumber(chosen.date)<=p.today?`<button onclick="addStashRecord('${chosen.date}')" class="bg-[#8c6d53] text-white rounded-xl px-3 py-2 text-xs font-bold">＋ 新增／補登</button>`:''}</div>
                   ${chosen.rows.length?chosen.rows.map(t=>`<div class="flex justify-between items-center border-t border-[#e2d5c3] py-3 gap-2"><div class="min-w-0"><p class="font-black">+$${Number(t.amount).toLocaleString()}</p><p class="text-xs break-words text-[#947c5d]">${escapeTx(t.note||'零錢')}</p></div><div class="flex gap-3 shrink-0"><button onclick="openTransactionModal('fund8','deposit','${escapeTx(t.id)}')" class="text-xs underline">編輯</button><button onclick="deleteTransaction('${escapeTx(t.id)}')" class="text-xs text-red-600 underline">刪除</button></div></div>`).join(''):'<p class="text-xs text-[#947c5d]">這天尚無存入紀錄。</p>'}
                 </div>
-                <p class="text-xs mt-3 text-[#947c5d]">挑戰只記錄存入；提領會更新累積餘額，不會取消過去打卡。每期結束後，存款繼續累積，不必補存。</p>
+                <p class="text-xs mt-3 text-[#947c5d]">挑戰只記錄存入；提領會更新累積餘額，不會取消過去打卡。每月1日開啟新的打卡月份，之前的紀錄與累積餘額繼續保留。忘記記錄時，可返回實際存入的日期補登。</p>
               </div>${transactionPanel('fund8')}`;
         }
 
@@ -1575,6 +1585,7 @@ function getLifetimeTotal() {
             }
         }
 
+        window.addEventListener?.('focus',()=>{if(fundsData[currentTab]?.id==='challenge30'&&viewedJarPeriod===null)renderApp();});
         window.onload = function() {
             initializeTransactions();
             ensureLinkedChallenge();
