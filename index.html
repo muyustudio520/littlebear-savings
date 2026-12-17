@@ -121,7 +121,7 @@
             <p class="text-xs text-[#947c5d] mb-6">不只是財務工具，這裡是一個接住你財務焦慮的地方</p>
             
             <div class="inline-block bg-[#f0e6d6] rounded-full px-4 py-1 text-[10px] font-bold text-[#796348] border border-[#e2d5c3] mb-8 shadow-xs">
-                v2026.12.17 · 零錢連動版
+                v2026.12.17 · 零錢挑戰精簡版
             </div>
 
             <!-- 狀態顯示區 -->
@@ -259,7 +259,7 @@
             { id: 'fund5', name: '美業基金', bank: '富邦', monthly: 1300, target: 15600, months: 12, icon: 'fa-wand-magic-sparkles' },
             { id: 'fund6', name: '快樂基金', bank: '國泰', monthly: 1000, target: 12000, months: 12, icon: 'fa-face-smile-beam' },
             { id: 'fund7', name: '醫美基金', bank: '信封袋', monthly: 1000, target: 12000, months: 12, icon: 'fa-heart' },
-            { id: 'fund8', name: '零錢小金庫', bank: '存錢筒', monthly: 0, target: 0, isVariableStash: true, icon: 'fa-piggy-bank' },
+            { id: 'fund8', name: '30天零錢挑戰', bank: '30天挑戰', monthly: 0, target: 0, isVariableStash: true, hiddenTab: true, icon: 'fa-coins' },
             { id: 'challenge30', name: '30天零錢挑戰', bank: '30天挑戰', months: 30, target: 0, challenge: 30, icon: 'fa-coins' },
             { id: 'challenge365', name: '365天存錢法', bank: '365天挑戰', months: 365, target: 66795, challenge: 365, icon: 'fa-calendar-check' },
             { id: 'fund9', name: '所有存錢目標總金額', bank: '總金額', monthly: 0, target: 204000, isSummary: true, icon: 'fa-chart-pie' },
@@ -297,7 +297,7 @@ function getLifetimeTotal() {
             fundsData.filter(f => !f.isSummary && !f.isWishlist && !f.challenge).forEach(f => {
                 const st = savedState[f.id] || {};
                 if (f.isVariableStash) {
-                    (st.records || []).forEach(r => transactions.push({id:makeId(),fundId:f.id,type:'deposit',source:'stash',sourceId:r.id,amount:Number(r.amount)||0,date:normalizeTxDate(r.date),note:r.note||'原有存錢筒紀錄'}));
+                    (st.records || []).forEach(r => transactions.push({id:makeId(),fundId:f.id,type:'deposit',source:'stash',sourceId:r.id,amount:Number(r.amount)||0,date:normalizeTxDate(r.date),note:r.note||'原有零錢紀錄'}));
                 } else {
                     for (let m=1;m<=f.months;m++) if (Number(st[m])>0) transactions.push({id:makeId(),fundId:f.id,type:'deposit',source:'month',month:m,amount:Number(st[m]),date:localDate(),note:`原有第 ${m} 個月存款（匯入舊資料）`});
                 }
@@ -923,6 +923,7 @@ function getLifetimeTotal() {
             const container = document.getElementById('tabsContainer');
             let html = '';
             fundsData.forEach((fund, index) => {
+                if(fund.hiddenTab)return;
                 const isActive = currentTab === index;
                 const activeClass = isActive 
                     ? 'bg-[#8c6d53] text-white shadow-sm font-bold border-[#8c6d53]' 
@@ -939,6 +940,8 @@ function getLifetimeTotal() {
         }
 
         function switchTab(index) {
+            if(!fundsData[index])return;
+            if(fundsData[index].hiddenTab)index=fundsData.findIndex(f=>f.id==='challenge30');
             currentTab = index;
             if(fundsData[index]?.id==='challenge30'){viewedJarPeriod=null;selectedJarDate=null;}
             renderTabs();
@@ -1002,20 +1005,6 @@ function getLifetimeTotal() {
 
         function addStashRecord(date=null) {
             openTransactionModal('fund8','deposit',null,date);
-        }
-
-        async function deleteStashRecord(recordId) {
-            const confirmed = await showCustomModal('刪除紀錄', '確定要刪除這筆零錢紀錄嗎？', 'none');
-            if (confirmed) {
-                const fundId = 'fund8';
-                const fundState = savedState[fundId] || { records: [] };
-                fundState.records = fundState.records.filter(r => r.id !== recordId);
-                transactions=transactions.filter(t=>!(t.fundId===fundId && t.source==='stash' && t.sourceId===recordId));persistTransactions();
-                savedState[fundId] = fundState;
-                saveAppData();
-                renderApp();
-                showToast('已刪除該筆紀錄', 'info');
-            }
         }
 
         async function addWishlistItem() {
@@ -1085,7 +1074,7 @@ function getLifetimeTotal() {
             }
         }
 
-        // 30-day challenge is a date-based view of the jar, never a second balance.
+        // The 30-day challenge is the only visible zero-coin savings account. Keep the backing ID for backup compatibility.
         let viewedJarPeriod=null, selectedJarDate=null;
         function jarDeposits() {
             return (transactions||[]).filter(t=>t.fundId==='fund8' && t.type==='deposit' && Number(t.amount)>0);
@@ -1106,11 +1095,24 @@ function getLifetimeTotal() {
         function ensureLinkedChallenge() {
             const old=savedState.challenge30||{};
             let changed=false;
-            // Old backups occasionally contain stash records but not their transaction row.
+            // One-time upgrade: remove the old piggy bank's amounts and transactions.
+            // Preserve only deposits explicitly identifiable as the formerly independent 30-day challenge.
+            // A v1 linked deposit without provenance is cleared at the user's request, so it can be re-entered.
+            if(!old.standalone30V2) {
+                const keep=old.linkedJarV1?(savedState.fund8?.records||[]).filter(r=>r.legacyChallengeKey):[];
+                const keepIds=new Set(keep.map(r=>r.id));
+                savedState.fund8={records:keep};
+                transactions=transactions.filter(t=>t.fundId!=='fund8'||(t.type==='deposit'&&t.source==='stash'&&keepIds.has(t.sourceId)));
+                delete old.startDate;
+                old.standalone30V2=true;
+                savedState.challenge30=old;
+                changed=true;
+            }
+            // Old backups occasionally contain deposit records but not their transaction row.
             const stash=savedState.fund8?.records||[];
             stash.forEach(r=>{
                 if(!transactions.some(t=>t.fundId==='fund8'&&t.source==='stash'&&t.sourceId===r.id)&&Number(r.amount)>0) {
-                    transactions.push({id:makeId(),fundId:'fund8',type:'deposit',source:'stash',sourceId:r.id,amount:Number(r.amount),date:normalizeTxDate(r.date),note:r.note||'原有存錢筒紀錄'});
+                    transactions.push({id:makeId(),fundId:'fund8',type:'deposit',source:'stash',sourceId:r.id,amount:Number(r.amount),date:normalizeTxDate(r.date),note:r.note||'原有零錢紀錄'});
                     changed=true;
                 }
             });
@@ -1140,7 +1142,7 @@ function getLifetimeTotal() {
                         importEntry({amount:recorded,date:h.date},'round:'+i+':total','舊30天挑戰｜第'+(i+1)+'輪歷史總額');
                     }
                 });
-                savedState.challenge30={linkedJarV1:true,migratedAmount:migrated,legacySnapshot:snapshot};
+                savedState.challenge30={linkedJarV1:true,standalone30V2:true,migratedAmount:migrated,legacySnapshot:snapshot};
                 changed=true;
             }
             const state=savedState.challenge30;
@@ -1180,12 +1182,11 @@ function getLifetimeTotal() {
             const p=jarPeriodData();
             const chosen=p.days.find(d=>d.date===selectedJarDate)||p.days.find(d=>d.date===localDate())||p.days[0];
             const balance=getFundBalance(fundsData.find(f=>f.id==='fund8'));
-            const migrated=savedState.challenge30?.migratedAmount||0;
             container.innerHTML=`
               <div class="bg-[#fffaf0] border border-[#e2d5c3] rounded-3xl p-5 sm:p-8 card-shadow">
-                <div class="flex flex-wrap justify-between items-start gap-3 mb-3"><div><h2 class="text-xl font-extrabold">🧸 30天零錢挑戰</h2><p class="text-xs text-[#947c5d] mt-1">與存錢筒共用存款，存一次就會自動打卡。</p></div><button onclick="addStashRecord()" class="px-4 py-2.5 bg-[#8c6d53] text-white rounded-2xl font-bold text-sm">＋ 記錄今日零錢</button></div>
+                <div class="flex flex-wrap justify-between items-start gap-3 mb-3"><div><h2 class="text-xl font-extrabold">🧸 30天零錢挑戰</h2><p class="text-xs text-[#947c5d] mt-1">每天自由填入剩下的零錢，不限金額。</p></div><button onclick="addStashRecord()" class="px-4 py-2.5 bg-[#8c6d53] text-white rounded-2xl font-bold text-sm">＋ 記錄今日零錢</button></div>
                 <div class="bg-[#f7f4ee] border border-[#e2d5c3] rounded-2xl p-4 mb-4">
-                  <div class="flex flex-wrap justify-between items-center gap-3"><div><p class="text-xs text-[#947c5d]">本期零錢存入</p><p class="text-3xl font-black">$${p.total.toLocaleString()}</p></div><div><p class="text-xs text-[#947c5d]">存錢筒目前餘額</p><p class="text-xl font-black">$${balance.toLocaleString()}</p></div></div>
+                  <div class="flex flex-wrap justify-between items-center gap-3"><div><p class="text-xs text-[#947c5d]">本期零錢存入</p><p class="text-3xl font-black">$${p.total.toLocaleString()}</p></div><div><p class="text-xs text-[#947c5d]">零錢挑戰累積餘額</p><p class="text-xl font-black">$${balance.toLocaleString()}</p></div></div>
                   <p class="text-xs mt-3">已存零錢 ${p.count} / 30 天 · 不限金額，沒有零錢就跳過。</p><div class="bg-[#e2d5c3] rounded-full h-2 mt-2"><div class="bg-[#8c6d53] rounded-full h-2" style="width:${p.count/30*100}%"></div></div>
                 </div>
                 <div class="flex items-center justify-between gap-2 mb-3"><button onclick="browseJarPeriod(-1)" ${p.period<=p.first?'disabled':''} class="px-3 py-2 bg-white border border-[#e2d5c3] rounded-xl text-xs disabled:opacity-40">‹ 上一期</button><div class="text-center"><p class="text-xs font-bold">${numberedDate(p.start)} ～ ${numberedDate(p.start+29)}</p><p class="text-[10px] text-[#947c5d]">${p.period===p.current?'本期挑戰':'歷史挑戰'} · 每30天自動換期</p></div><button onclick="browseJarPeriod(1)" ${p.period>=p.latest?'disabled':''} class="px-3 py-2 bg-white border border-[#e2d5c3] rounded-xl text-xs disabled:opacity-40">下一期 ›</button></div>
@@ -1194,10 +1195,8 @@ function getLifetimeTotal() {
                   <div class="flex items-center justify-between gap-2 mb-3"><div><p class="font-bold text-sm">${chosen.date} 零錢紀錄</p><p class="text-xs text-[#947c5d]">同一天多筆存入會合併打卡</p></div>${dayNumber(chosen.date)<=p.today?`<button onclick="addStashRecord('${chosen.date}')" class="bg-[#8c6d53] text-white rounded-xl px-3 py-2 text-xs font-bold">＋ 存入</button>`:''}</div>
                   ${chosen.rows.length?chosen.rows.map(t=>`<div class="flex justify-between items-center border-t border-[#e2d5c3] py-3 gap-2"><div class="min-w-0"><p class="font-black">+$${Number(t.amount).toLocaleString()}</p><p class="text-xs break-words text-[#947c5d]">${escapeTx(t.note||'零錢')}</p></div><div class="flex gap-3 shrink-0"><button onclick="openTransactionModal('fund8','deposit','${escapeTx(t.id)}')" class="text-xs underline">編輯</button><button onclick="deleteTransaction('${escapeTx(t.id)}')" class="text-xs text-red-600 underline">刪除</button></div></div>`).join(''):'<p class="text-xs text-[#947c5d]">這天尚無存入紀錄。</p>'}
                 </div>
-                <p class="text-xs mt-3 text-[#947c5d]">挑戰只記錄存入；提領會更新存錢筒餘額，不會取消過去打卡。每期結束後，存款繼續累積，不必補存。</p>
-                ${migrated>0?`<p class="mt-3 rounded-xl bg-[#f0e6d6] p-3 text-xs">舊版獨立30天存款已保留並移入存錢筒（原紀錄 $${migrated.toLocaleString()}）。若以前同一筆錢曾在兩頁各輸入一次，請確認後在交易紀錄刪除重複項目。</p>`:''}
-                <button onclick="switchTab(${fundsData.findIndex(f=>f.id==='fund8')})" class="mt-3 text-xs font-bold underline">查看存錢筒完整存入／提領紀錄</button>
-              </div>`;
+                <p class="text-xs mt-3 text-[#947c5d]">挑戰只記錄存入；提領會更新累積餘額，不會取消過去打卡。每期結束後，存款繼續累積，不必補存。</p>
+              </div>${transactionPanel('fund8')}`;
         }
 
         function challengeState(f) { return savedState[f.id] || {entries:{}, history:[]}; }
@@ -1228,7 +1227,7 @@ function getLifetimeTotal() {
         function nextChallenge() { const f=fundsData[currentTab],st=challengeState(f); if(Object.keys(st.entries||{}).length!==f.challenge)return; if(!confirm('完成挑戰！開始下一輪？舊存款將保留於歷史累計。'))return; st.history ||= []; st.history.push({total:Object.values(st.entries).reduce((a,b)=>a+b.amount,0),date:localDate(),entries:st.entries}); st.entries={}; savedState[f.id]=st;saveAppData();renderApp(); }
         function randomChallenge() { const f=fundsData[currentTab],st=challengeState(f); const left=Array.from({length:f.challenge},(_,i)=>i+1).filter(n=>!st.entries?.[n]); if(left.length)changeChallenge(left[Math.floor(Math.random()*left.length)]); }
         function renderChallenge(f,container) { if(f.id==='challenge30'){renderChallenge30(container);return;} const st=challengeState(f), entries=st.entries||{}, count=Object.keys(entries).length, total=Object.values(entries).reduce((a,b)=>a+Number(b.amount),0), pct=Math.round(count/f.challenge*100); const is365=f.challenge===365;
-            container.innerHTML=`<div class="bg-[#fffaf0] border border-[#e2d5c3] rounded-3xl p-5 sm:p-8 card-shadow text-[#614f39]"><h2 class="text-xl font-extrabold mb-2">🧸 ${f.name}</h2><p class="text-sm text-[#947c5d] mb-4">${is365?'每週盤點伙食費結餘（扣除已投入存錢筒的零錢），有剩才存。自由選擇 $1～$365，每個金額每輪限存一次，不限完成期限。':'每天自由輸入零錢金額，點擊已存格可修改或取消。'}</p><div class="bg-[#f7f4ee] rounded-2xl p-4 mb-4"><p>本輪累計存入</p><p class="text-3xl font-black">$${total.toLocaleString()}</p>${is365?'<p>本輪目標 $66,795 · 不限完成期限</p>':''}<p class="mt-2">完成 ${count} / ${f.challenge} 格 · ${pct}%</p><div class="bg-[#e2d5c3] rounded-full h-2 mt-2"><div class="bg-[#8c6d53] rounded-full h-2" style="width:${pct}%"></div></div><p class="text-xs mt-3">歷輪合計（含本輪）：$${challengeTotal(f).toLocaleString()} · 第 ${(st.history||[]).length+1} 輪</p></div>${is365&&count<f.challenge?'<button class="bg-[#8c6d53] text-white rounded-xl p-3 mb-4 w-full" onclick="randomChallenge()">🎲 隨機抽取未完成金額</button>':''}<div class="grid ${is365?'grid-cols-5 sm:grid-cols-10':'grid-cols-3 sm:grid-cols-5'} gap-2">${Array.from({length:f.challenge},(_,i)=>{const n=i+1,e=entries[n];return `<div class="min-w-0"><button onclick="changeChallenge(${n})" class="border border-[#d4c5b9] rounded-xl py-3 px-1 text-xs w-full ${e?'bg-[#8c6d53] text-white':'bg-white text-[#796348]'}">${is365?'$'+n:'第 '+n+' 天'}${e?'<span class="block">✓ '+(is365?'':'$'+Number(e.amount).toLocaleString())+'</span>':(!is365?'<span class="block">＋ 存入</span>':'')}</button>${e?`<div class="flex flex-wrap justify-center gap-1 mt-1 text-[11px]"><button class="underline p-1" onclick="changeChallenge(${n})">編輯</button><button class="underline p-1 text-red-700" onclick="changeChallenge(${n},'cancel')">取消</button></div>`:''}</div>`}).join('')}</div>${count===f.challenge?'<button onclick="nextChallenge()" class="mt-4 w-full bg-[#8c6d53] text-white rounded-xl p-3">完成！開啟下一輪</button>':''}<p class="text-xs mt-4 text-[#947c5d]">本挑戰是獨立儲蓄，不須每天存、不須一年完成，也不與固定基金或存錢筒重複記帳。</p></div>`;
+            container.innerHTML=`<div class="bg-[#fffaf0] border border-[#e2d5c3] rounded-3xl p-5 sm:p-8 card-shadow text-[#614f39]"><h2 class="text-xl font-extrabold mb-2">🧸 ${f.name}</h2><p class="text-sm text-[#947c5d] mb-4">${is365?'每週盤點伙食費結餘（扣除已存入30天挑戰的金額），有剩才存。自由選擇 $1～$365，每個金額每輪限存一次，不限完成期限。':'每天自由輸入零錢金額，點擊已存格可修改或取消。'}</p><div class="bg-[#f7f4ee] rounded-2xl p-4 mb-4"><p>本輪累計存入</p><p class="text-3xl font-black">$${total.toLocaleString()}</p>${is365?'<p>本輪目標 $66,795 · 不限完成期限</p>':''}<p class="mt-2">完成 ${count} / ${f.challenge} 格 · ${pct}%</p><div class="bg-[#e2d5c3] rounded-full h-2 mt-2"><div class="bg-[#8c6d53] rounded-full h-2" style="width:${pct}%"></div></div><p class="text-xs mt-3">歷輪合計（含本輪）：$${challengeTotal(f).toLocaleString()} · 第 ${(st.history||[]).length+1} 輪</p></div>${is365&&count<f.challenge?'<button class="bg-[#8c6d53] text-white rounded-xl p-3 mb-4 w-full" onclick="randomChallenge()">🎲 隨機抽取未完成金額</button>':''}<div class="grid ${is365?'grid-cols-5 sm:grid-cols-10':'grid-cols-3 sm:grid-cols-5'} gap-2">${Array.from({length:f.challenge},(_,i)=>{const n=i+1,e=entries[n];return `<div class="min-w-0"><button onclick="changeChallenge(${n})" class="border border-[#d4c5b9] rounded-xl py-3 px-1 text-xs w-full ${e?'bg-[#8c6d53] text-white':'bg-white text-[#796348]'}">${is365?'$'+n:'第 '+n+' 天'}${e?'<span class="block">✓ '+(is365?'':'$'+Number(e.amount).toLocaleString())+'</span>':(!is365?'<span class="block">＋ 存入</span>':'')}</button>${e?`<div class="flex flex-wrap justify-center gap-1 mt-1 text-[11px]"><button class="underline p-1" onclick="changeChallenge(${n})">編輯</button><button class="underline p-1 text-red-700" onclick="changeChallenge(${n},'cancel')">取消</button></div>`:''}</div>`}).join('')}</div>${count===f.challenge?'<button onclick="nextChallenge()" class="mt-4 w-full bg-[#8c6d53] text-white rounded-xl p-3">完成！開啟下一輪</button>':''}<p class="text-xs mt-4 text-[#947c5d]">本挑戰是獨立儲蓄，不須每天存、不須一年完成，也不與固定基金或30天挑戰重複記帳。</p></div>`;
         }
 
         function renderApp() {
@@ -1334,50 +1333,6 @@ function getLifetimeTotal() {
                 container.innerHTML = html + transactionPanel(fund.id);
 
             } 
-            else if (fund.isVariableStash) {
-                const fundState = savedState[fund.id] || { records: [] };
-                const records = fundState.records || [];
-                let totalSaved = 0;
-                records.forEach(r => totalSaved += Number(r.amount)||0);
-                totalSaved += fundAdjustment(fund.id);
-
-                let html = `
-                    <div class="bg-[#fffaf0] border border-[#e2d5c3] rounded-3xl p-5 sm:p-8 card-shadow relative overflow-hidden">
-                        <div class="absolute -right-6 -bottom-6 text-8xl text-[#f7f4ee] select-none pointer-events-none z-0">🧸</div>
-                        <div class="relative z-10">
-                            <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-5 border-b border-[#e2d5c3] pb-4">
-                                <div>
-                                    <div class="flex items-center space-x-2 text-[11px] font-semibold text-[#947c5d] uppercase tracking-wider mb-1">
-                                        <span class="px-2 py-0.5 bg-[#f7f4ee] rounded-full border border-[#e2d5c3]">存入位置: 存錢筒</span>
-                                        <span>項目: 零錢小金庫</span>
-                                    </div>
-                                    <h2 class="text-xl sm:text-2xl font-bold text-[#614f39] flex items-center gap-2">
-                                        <i class="fa-solid ${fund.icon} text-[#b09978]"></i> ${fund.name} (存錢筒)
-                                    </h2>
-                                </div>
-                                <button onclick="addStashRecord()" class="px-4 py-2.5 bg-[#8c6d53] hover:bg-[#614f39] text-white rounded-2xl font-bold text-xs sm:text-sm shadow-md transition-all flex items-center gap-2">
-                                    <i class="fa-solid fa-plus-circle"></i> 隨時存入金額
-                                </button>
-                            </div>
-
-                            <div class="bg-[#f7f4ee] border border-[#e2d5c3] rounded-2xl p-5 mb-5 flex flex-col sm:flex-row items-center justify-between gap-3">
-                                <div>
-                                    <p class="text-[10px] text-[#947c5d]">零錢小金庫累積總額</p>
-                                    <p class="text-2xl sm:text-3xl font-black text-[#614f39]">$${totalSaved.toLocaleString()}</p>
-                                </div>
-                                <div class="text-left sm:text-right">
-                                    <p class="text-[10px] text-[#947c5d]">💡 小提示</p>
-                                    <p class="text-xs sm:text-sm font-bold text-[#796348]">每日剩下的零錢就存，30天挑戰會依日期自動打卡，不用再存第二次。</p>
-                                </div>
-                            </div>
-
-                            <div class="text-xs text-[#947c5d]">請在下方交易紀錄查看、修改或刪除已存金額。</div>
-                        </div>
-                    </div>
-                `;
-                container.innerHTML = html + transactionPanel(fund.id);
-
-            } 
             else if (fund.isSummary) {
                 let totalSaved = 0;
                 let totalTarget = fixedTarget();
@@ -1451,7 +1406,7 @@ function getLifetimeTotal() {
                                 </div>
                             </div>
 
-                            <h3 class="text-base font-bold text-[#614f39] mb-1">各項基金明細一覽</h3><p class="text-xs text-[#947c5d] mb-3">30天挑戰是存錢筒的打卡紀錄，不另加總。</p>
+                            <h3 class="text-base font-bold text-[#614f39] mb-1">各項基金明細一覽</h3><p class="text-xs text-[#947c5d] mb-3">30天與365天挑戰各自累計，皆只計入總存款一次。</p>
                             <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
                                 ${detailsHtml}
                             </div>
