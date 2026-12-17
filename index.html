@@ -121,7 +121,7 @@
             <p class="text-xs text-[#947c5d] mb-6">不只是財務工具，這裡是一個接住你財務焦慮的地方</p>
             
             <div class="inline-block bg-[#f0e6d6] rounded-full px-4 py-1 text-[10px] font-bold text-[#796348] border border-[#e2d5c3] mb-8 shadow-xs">
-                v2026.12.17 · 每月零錢打卡版
+                v2026.12.18 · 日期打卡與雲端分離版
             </div>
 
             <!-- 狀態顯示區 -->
@@ -139,13 +139,13 @@
                 </button>
 
                 <button onclick="saveToGoogleDrive()" class="w-full py-3.5 bg-white border-2 border-[#8c6d53] text-[#8c6d53] hover:bg-[#fcf9f2] rounded-2xl font-bold text-sm shadow-sm transition-all flex items-center justify-center gap-2">
-                    <i class="fa-solid fa-cloud-arrow-up"></i> 同步目前資料到 Google Drive
+                    <i class="fa-solid fa-cloud-arrow-up"></i> 存檔至 Google Drive
                 </button>
 
-                <button onclick="safeLogout()" class="w-full py-3.5 bg-[#f0e6d6] border-2 border-[#8c6d53] text-[#614f39] rounded-2xl font-bold text-sm shadow-sm">
-                    <i class="fa-solid fa-right-from-bracket"></i> 儲存並登出 Google
+                <button onclick="googleDriveLogout()" class="w-full py-3.5 bg-[#f0e6d6] border-2 border-[#8c6d53] text-[#614f39] rounded-2xl font-bold text-sm shadow-sm">
+                    <i class="fa-solid fa-right-from-bracket"></i> 登出 Google
                 </button>
-                <p class="text-[11px] text-[#947c5d] text-left">登出會先將資料儲存到本機，再嘗試同步 Google Drive。授權過期時請依提示重新連線，同步成功才會登出。</p>
+                <p class="text-[11px] text-[#947c5d] text-left">存檔與登出是獨立操作：登出不會自動上傳資料。登出前如有新紀錄，請先按「存檔至 Google Drive」。</p>
 
                 <button onclick="loadFromGoogleDrive()" class="w-full py-3.5 bg-white border border-[#d4c5b9] text-[#796348] hover:bg-[#f7f4ee] rounded-2xl font-bold text-sm shadow-sm transition-all flex items-center justify-center gap-2">
                     <i class="fa-solid fa-cloud-arrow-down"></i> 從 Google Drive 載回資料
@@ -199,6 +199,18 @@
                 <button id="modalConfirmBtn" onclick="closeCustomModal(true)" class="px-5 py-2 rounded-2xl bg-[#8c6d53] hover:bg-[#614f39] text-white text-xs font-bold transition-all shadow-xs">確定</button>
             </div>
         </div>
+    </div>
+
+    <!-- 日期有多筆存款時：直接由日期卡片管理每一筆。 -->
+    <div id="jarDayModal" class="fixed inset-0 bg-black/40 z-[58] hidden items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="jarDayTitle">
+      <div class="bg-[#fffaf0] rounded-3xl p-5 w-full max-w-sm border border-[#e2d5c3] card-shadow">
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <h3 id="jarDayTitle" class="font-black text-lg">日期存款紀錄</h3>
+          <button onclick="closeJarDayModal()" class="rounded-full border border-[#e2d5c3] px-3 py-2 text-xs">關閉</button>
+        </div>
+        <div id="jarDayRows" class="space-y-2 max-h-[55vh] overflow-y-auto"></div>
+        <button id="jarDayAddBtn" onclick="addJarDayFromModal()" class="w-full mt-4 bg-[#8c6d53] rounded-xl py-3 text-white font-bold text-sm">＋ 新增一筆</button>
+      </div>
     </div>
 
     <!-- 交易紀錄編輯視窗 -->
@@ -377,7 +389,7 @@ function getLifetimeTotal() {
             document.getElementById('txMonth').value=old?transactionMonth(old,fund):String(new Date().getMonth()+1);
             document.getElementById('txAmount').value=old?.amount||'';
             document.getElementById('txDate').value=old?.date||dateOverride||localDate();
-            document.getElementById('txDate').max=fund.isVariableStash?localDate():'';
+            document.getElementById('txDate').max=fund.isVariableStash?(transactionDraft.type==='withdraw'?localDate():'9998-12-31'):'';
             document.getElementById('txNote').value=old?.note||'';
             document.getElementById('txError').classList.add('hidden');
             document.getElementById('transactionModal').classList.remove('hidden');
@@ -399,7 +411,7 @@ function getLifetimeTotal() {
             const balance=getFundBalance(fundsData.find(f=>f.id===fundId));
             const oldEffect=old ? (old.source==='month' || old.source==='stash' ? (old.type==='withdraw'?-old.amount:old.amount) : (old.type==='withdraw'?-old.amount:old.amount)) : 0;
             const newEffect=type==='withdraw'?-amount:amount;
-            if(fund.isVariableStash && (dayNumber(date)===null||numberedDate(dayNumber(date))!==date||date>localDate())){error.textContent='請選擇正確的實際存入日期（今天或以前皆可補登）';error.classList.remove('hidden');return;}
+            if(fund.isVariableStash && (!validJarDate(date)||(type==='withdraw'&&date>localDate()))){error.textContent=type==='withdraw'?'請選擇今天或之前的正確提領日期':'請選擇正確的打卡日期，可提前登記或補登';error.classList.remove('hidden');return;}
             if(type==='withdraw' && balance-oldEffect+newEffect<0) {error.textContent='提領金額超過目前紀錄餘額';error.classList.remove('hidden');return;}
             if(old) {
                 if(old.source==='month') {
@@ -754,20 +766,19 @@ function getLifetimeTotal() {
             localStorage.setItem('bear_wishlist_v8',JSON.stringify(wishlistData));
             localStorage.setItem('little_bear_lifetime_base',String(lifetimeBase));
         }
-        async function safeLogout() {
-            if(cloudBusy){showToast('正在同步，請稍候');return;}
-            // Save local data first; do not sign out or claim success on a failed cloud write.
-            try{persistLocalBackupState();}catch(err){cloudFailure(new Error('本機空間不足或儲存受到限制，請先使用下載備份。'),'儲存');return;}
-            const ok=await saveToGoogleDrive();
-            if(!ok)return; // keep the underlying detailed failure message visible
-            if(localStorage.getItem('little_bear_unsynced')==='1'){
-                setCloudStatus('資料在同步期間有更新，請再按一次儲存並登出');
-                return;
-            }
-            try{if(window.google?.accounts?.oauth2?.revoke&&googleAccessToken)window.google.accounts.oauth2.revoke(googleAccessToken,()=>{});}catch(e){}
+        async function googleDriveLogout() {
+            if(cloudBusy){showToast('正在處理雲端資料，請稍候');return;}
+            // Disconnect this page only. Logout never calls the cloud save API.
+            const unsynced=localStorage.getItem('little_bear_unsynced')==='1';
+            if(unsynced&&!confirm('尚有本機紀錄未同步至 Google Drive。登出不會上傳，資料仍保留於此裝置。確定直接登出嗎？'))return;
+            try{persistLocalBackupState();}catch(err){cloudFailure(new Error('本機儲存受到限制，請先下載 JSON 備份再登出。'),'儲存');return;}
+            const token=googleAccessToken;
             clearGoogleToken();
-            setCloudStatus('✅ 雲端備份成功 · 已登出 Google · 本機資料保留');
-            showToast('☁️ 已同步並登出 Google，資料仍保留在此裝置！');
+            // Revoke the app's token if present, independently of any Drive file write.
+            try{if(window.google?.accounts?.oauth2?.revoke&&token)window.google.accounts.oauth2.revoke(token,()=>{});}catch(e){}
+            setCloudError('');
+            setCloudStatus('已登出 Google · '+(unsynced?'尚有本機紀錄未同步':'本機資料保留'));
+            showToast(unsynced?'已登出，尚未同步的紀錄保留於本機':'已登出 Google，本機資料保留');
         }
 
         function buildCloudData() {
@@ -799,7 +810,7 @@ function getLifetimeTotal() {
             let hint;
             if(res.status===401){
                 clearGoogleToken();
-                hint='Google 授權已過期或失效，請再次按「同步目前資料」或「儲存並登出」，系統會重新連線。';
+                hint='Google 授權已過期或失效，請再次按「存檔至 Google Drive」，系統會重新連線。';
             }else if(res.status===403&&reason==='storageQuotaExceeded'){
                 hint='Google Drive 空間不足，請確認雲端空間後再試。';
             }else if((res.status===403&&/rateLimit|quota/i.test(reason))||res.status===429){
@@ -1267,7 +1278,7 @@ function getLifetimeTotal() {
             const recordedMonths=deposits.map(t=>calendarMonthNumber(t.date)).filter(n=>n!==null);
             // A past month with no earlier records must still be accessible for backfills.
             const first=Math.min(1900*12,current,...recordedMonths);
-            const latest=Math.max(current,...recordedMonths);
+            const latest=Math.max(current,9998*12+11,...recordedMonths.filter(n=>n<9999*12));
             const period=Math.min(latest,Math.max(first,viewedJarPeriod??current));
             const start=calendarMonthStart(period),next=calendarMonthStart(period+1);
             const days=Array.from({length:next-start},(_,i)=>{
@@ -1286,25 +1297,102 @@ function getLifetimeTotal() {
         function returnToCurrentJarMonth() {
             viewedJarPeriod=null;selectedJarDate=null;renderApp();
         }
-        function selectJarDay(date) { selectedJarDate=date;renderApp(); }
+        function validJarDate(date){
+            const day=dayNumber(date);
+            return /^\d{4}-\d{2}-\d{2}$/.test(date)&&day!==null&&numberedDate(day)===date&&date<='9998-12-31';
+        }
+        function jumpJarMonth(value) {
+            const requested=calendarMonthNumber(value+'-01'),p=jarPeriodData();
+            if(requested===null||requested<p.first||requested>p.latest){renderApp();return;}
+            viewedJarPeriod=requested===p.current?null:requested;
+            selectedJarDate=null;renderApp();
+        }
+        function viewJarDate(date){
+            selectedJarDate=date;
+            const month=calendarMonthNumber(date);
+            viewedJarPeriod=month===calendarMonthNumber(localDate())?null:month;
+        }
+        let jarDayModalDate=null;
+        function closeJarDayModal(){
+            const el=document.getElementById('jarDayModal');
+            el.classList.add('hidden');el.classList.remove('flex');jarDayModalDate=null;
+        }
+        function showJarDayModal(date,rows) {
+            jarDayModalDate=date;
+            document.getElementById('jarDayTitle').textContent=date+' 存款紀錄';
+            document.getElementById('jarDayRows').innerHTML=rows.map(t=>`
+                <div class="bg-white border border-[#e2d5c3] rounded-xl p-3 flex justify-between gap-2 items-center">
+                  <div class="min-w-0"><p class="font-black">+$${Number(t.amount).toLocaleString()}</p><p class="text-xs text-[#947c5d] break-words">${escapeTx(t.note||'零錢')}</p></div>
+                  <div class="flex gap-2 shrink-0"><button data-id="${escapeTx(t.id)}" onclick="editJarDayFromModal(this.dataset.id)" class="text-xs underline">編輯</button><button data-id="${escapeTx(t.id)}" onclick="cancelJarEntryFromModal(this.dataset.id)" class="text-xs text-red-600 underline">取消</button></div>
+                </div>`).join('');
+            const el=document.getElementById('jarDayModal');el.classList.remove('hidden');el.classList.add('flex');
+        }
+        function editJarDayFromModal(id){const date=jarDayModalDate;closeJarDayModal();if(date)quickJarDate(date,id);}
+        function cancelJarEntryFromModal(id){closeJarDayModal();deleteTransaction(id);}
+        function addJarDayFromModal(){const date=jarDayModalDate;closeJarDayModal();if(date)quickJarDate(date,null,true);}
+        async function quickJarDate(date,id=null,forceAdd=false) {
+            if(!validJarDate(date))return;
+            const rows=jarDeposits().filter(t=>t.date===date);
+            if(!forceAdd&&!id&&rows.length>1){showJarDayModal(date,rows);return;}
+            const old=forceAdd?null:id?rows.find(t=>t.id===id):rows[0];
+            if(id&&!old){showToast('找不到這筆存款，請重新選擇日期');return;}
+            const value=await showCustomModal(old?'修改零錢金額':'登記零錢',date+(old?'｜修改已存入的金額。':date>localDate()?'｜提前登記已經存下的零錢。':'｜輸入本次存下的零錢。'),'single',old?.amount||'');
+            if(value===false)return;
+            const amount=Number(value);
+            if(!Number.isSafeInteger(amount)||amount<=0){showToast('請輸入大於0的整數金額','error');return;}
+            if(old){
+                const current=jarDeposits().find(t=>t.id===old.id&&t.date===date);
+                if(!current){showToast('紀錄已變動，請重新選擇日期','error');return;}
+                if(current.source==='stash'){
+                    const r=(savedState.fund8?.records||[]).find(r=>r.id===current.sourceId);
+                    if(!r){showToast('找不到此筆原始存款，請由交易紀錄確認','error');return;}
+                    r.amount=amount;
+                }
+                current.amount=amount;
+            }else{
+                addJarDeposit(amount,date,'零錢挑戰');
+            }
+            viewJarDate(date);
+            saveTransactionChanges();
+            playDepositSound();
+            showToast(old?'已修改金額':'🧸 已存入零錢！');
+        }
+        async function cancelJarDate(date) {
+            if(!validJarDate(date))return;
+            const rows=jarDeposits().filter(t=>t.date===date);
+            if(!rows.length)return;
+            const total=rows.reduce((sum,t)=>sum+Number(t.amount),0);
+            const fund=fundsData.find(f=>f.id==='fund8'),balanceAfter=getFundBalance(fund)-total;
+            const message=date+'｜確定取消這天'+(rows.length>1?'全部 '+rows.length+' 筆':'的')+'存款 $'+total.toLocaleString()+'？'+(balanceAfter<0?' 取消後紀錄餘額會成為負數，請核對其他提領紀錄。':'');
+            if(!await showCustomModal('確認取消打卡',message,'none'))return;
+            const ids=new Set(rows.map(t=>t.id));
+            const sourceIds=new Set(rows.filter(t=>t.source==='stash').map(t=>t.sourceId));
+            if(savedState.fund8?.records)savedState.fund8.records=savedState.fund8.records.filter(r=>!sourceIds.has(r.id));
+            transactions=transactions.filter(t=>!ids.has(t.id));
+            viewJarDate(date);saveTransactionChanges();showToast('已取消這天的打卡與存款金額');
+        }
         function renderChallenge30(container) {
             const p=jarPeriodData();
-            const chosen=p.days.find(d=>d.date===selectedJarDate)||p.days.find(d=>d.date===localDate())||p.days[0];
             const balance=getFundBalance(fundsData.find(f=>f.id==='fund8'));
+            const monthValue=numberedDate(p.start).slice(0,7);
             container.innerHTML=`
               <div class="bg-[#fffaf0] border border-[#e2d5c3] rounded-3xl p-5 sm:p-8 card-shadow">
-                <div class="flex flex-wrap justify-between items-start gap-3 mb-3"><div><h2 class="text-xl font-extrabold">🧸 30天零錢挑戰</h2><p class="text-xs text-[#947c5d] mt-1">每月1日開始，選擇實際存入日期即可隨時補登。</p></div><button onclick="addStashRecord('${dayNumber(chosen.date)<=p.today?chosen.date:localDate()}')" class="px-4 py-2.5 bg-[#8c6d53] text-white rounded-2xl font-bold text-sm">＋ 新增／補登</button></div>
+                <div class="flex flex-wrap justify-between items-start gap-3 mb-3"><div><h2 class="text-xl font-extrabold">🧸 30天零錢挑戰</h2><p class="text-xs text-[#947c5d] mt-1">每月1日開始，直接點日期登記、編輯或取消，未來日期也可提前打卡。</p></div></div>
                 <div class="bg-[#f7f4ee] border border-[#e2d5c3] rounded-2xl p-4 mb-4">
                   <div class="flex flex-wrap justify-between items-center gap-3"><div><p class="text-xs text-[#947c5d]">本月零錢存入</p><p class="text-3xl font-black">$${p.total.toLocaleString()}</p></div><div><p class="text-xs text-[#947c5d]">零錢挑戰累積餘額</p><p class="text-xl font-black">$${balance.toLocaleString()}</p></div></div>
-                  <p class="text-xs mt-3">已存零錢 ${p.count} / ${p.days.length} 天 · 不限金額，沒有零錢就跳過。</p><div class="bg-[#e2d5c3] rounded-full h-2 mt-2"><div class="bg-[#8c6d53] rounded-full h-2" style="width:${p.count/p.days.length*100}%"></div></div>
+                  <p class="text-xs mt-3">已打卡 ${p.count} / ${p.days.length} 天 · 不限金額，沒有零錢就跳過。</p><div class="bg-[#e2d5c3] rounded-full h-2 mt-2"><div class="bg-[#8c6d53] rounded-full h-2" style="width:${p.count/p.days.length*100}%"></div></div>
                 </div>
-                <div class="flex items-center justify-between gap-2 mb-3"><button onclick="browseJarPeriod(-1)" ${p.period<=p.first?'disabled':''} class="px-3 py-2 bg-white border border-[#e2d5c3] rounded-xl text-xs disabled:opacity-40">‹ 上個月</button><div class="text-center"><p class="text-xs font-bold">${Math.floor(p.period/12)} 年 ${p.period%12+1} 月</p><p class="text-[10px] text-[#947c5d]">${p.period===p.current?'本月挑戰':'<button onclick="returnToCurrentJarMonth()" class="underline font-bold">返回本月</button>'} · ${p.days.length} 天</p></div><button onclick="browseJarPeriod(1)" ${p.period>=p.latest?'disabled':''} class="px-3 py-2 bg-white border border-[#e2d5c3] rounded-xl text-xs disabled:opacity-40">下個月 ›</button></div>
-                <div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-6 gap-2">${p.days.map((d,i)=>`<button onclick="selectJarDay('${d.date}')" class="rounded-xl border p-2 text-xs ${chosen.date===d.date?'ring-2 ring-[#b09978]':''} ${d.total?'bg-[#8c6d53] text-white border-[#8c6d53]':'bg-white border-[#e2d5c3] text-[#796348]'}"><span class="block font-bold">第 ${i+1} 天</span><span class="block text-[10px] opacity-80">${d.date.slice(5).replace('-','/')}</span><span class="block font-black mt-1">${d.total?'$'+d.total.toLocaleString():dayNumber(d.date)>p.today?'未到':'—'}</span></button>`).join('')}</div>
-                <div class="mt-4 p-4 rounded-2xl border border-[#e2d5c3] bg-white">
-                  <div class="flex items-center justify-between gap-2 mb-3"><div><p class="font-bold text-sm">${chosen.date} 零錢紀錄</p><p class="text-xs text-[#947c5d]">同一天多筆存入會合併打卡，可隨時編輯或刪除</p></div>${dayNumber(chosen.date)<=p.today?`<button onclick="addStashRecord('${chosen.date}')" class="bg-[#8c6d53] text-white rounded-xl px-3 py-2 text-xs font-bold">＋ 新增／補登</button>`:''}</div>
-                  ${chosen.rows.length?chosen.rows.map(t=>`<div class="flex justify-between items-center border-t border-[#e2d5c3] py-3 gap-2"><div class="min-w-0"><p class="font-black">+$${Number(t.amount).toLocaleString()}</p><p class="text-xs break-words text-[#947c5d]">${escapeTx(t.note||'零錢')}</p></div><div class="flex gap-3 shrink-0"><button onclick="openTransactionModal('fund8','deposit','${escapeTx(t.id)}')" class="text-xs underline">編輯</button><button onclick="deleteTransaction('${escapeTx(t.id)}')" class="text-xs text-red-600 underline">刪除</button></div></div>`).join(''):'<p class="text-xs text-[#947c5d]">這天尚無存入紀錄。</p>'}
-                </div>
-                <p class="text-xs mt-3 text-[#947c5d]">挑戰只記錄存入；提領會更新累積餘額，不會取消過去打卡。每月1日開啟新的打卡月份，之前的紀錄與累積餘額繼續保留。忘記記錄時，可返回實際存入的日期補登。</p>
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-3"><button onclick="browseJarPeriod(-1)" ${p.period<=p.first?'disabled':''} class="px-3 py-2 bg-white border border-[#e2d5c3] rounded-xl text-xs disabled:opacity-40">‹ 上個月</button><div class="text-center"><input type="month" aria-label="選擇打卡月份" value="${monthValue}" min="${numberedDate(calendarMonthStart(p.first)).slice(0,7)}" max="9998-12" onchange="jumpJarMonth(this.value)" class="bg-white border border-[#e2d5c3] rounded-xl p-2 text-xs font-bold text-[#614f39]"><p class="text-[10px] text-[#947c5d] mt-1">${p.period===p.current?'本月挑戰':'<button onclick="returnToCurrentJarMonth()" class="underline font-bold">返回本月</button>'} · ${p.days.length} 天</p></div><button onclick="browseJarPeriod(1)" ${p.period>=p.latest?'disabled':''} class="px-3 py-2 bg-white border border-[#e2d5c3] rounded-xl text-xs disabled:opacity-40">下個月 ›</button></div>
+                <div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-6 gap-2">${p.days.map((d,i)=>`
+                    <div class="rounded-xl border p-2 text-center text-xs ${d.date===selectedJarDate?'ring-2 ring-[#b09978]':''} ${d.total?'bg-[#8c6d53] text-white border-[#8c6d53]':'bg-white border-[#e2d5c3] text-[#796348]'}">
+                      <button onclick="quickJarDate('${d.date}')" class="w-full py-1" aria-label="${d.date} ${d.total?'編輯':'登記'}金額">
+                        <span class="block font-bold">${i+1} 日</span>
+                        <span class="block text-[10px] opacity-80">${d.date.slice(5).replace('-','/')}${d.date===localDate()?' · 今天':d.date>localDate()?' · 可提前':''}</span>
+                        <span class="block font-black mt-2">${d.total?'$'+d.total.toLocaleString():'＋ 登記'}</span>
+                      </button>
+                      ${d.total?`<div class="flex flex-wrap justify-center gap-2 mt-1 border-t border-white/20 pt-1"><button onclick="quickJarDate('${d.date}')" class="py-1 underline">編輯</button><button onclick="cancelJarDate('${d.date}')" class="py-1 underline">取消</button></div><button onclick="quickJarDate('${d.date}',null,true)" class="mt-1 text-[10px] opacity-90 py-1">＋ 再存</button>`:''}
+                    </div>`).join('')}</div>
+                <p class="text-xs mt-4 text-[#947c5d]">每月1日自動換月，歷史紀錄與累積金額會保留。提前打卡的金額會立即計入存款；請只登記實際已存下的錢。</p>
               </div>${transactionPanel('fund8')}`;
         }
 
